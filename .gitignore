@@ -21,7 +21,6 @@ __pycache__/
 *.sqlite3
 
 <<<<<<< HEAD
-config.yaml
 
 Add-Content .gitignore "`n.env`n*.xlsx`n~`$*"
 
