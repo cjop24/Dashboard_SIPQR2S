@@ -118,6 +118,7 @@ COLOR_PERIODO_B = '#c62828'
 COLOR_RED_PROPIA = '#1b5e20'
 COLOR_RED_EXTERNA = '#c62828'
 COLOR_RED_SIN_ASIGNAR = '#9e9e9e'
+# ⭐ Orden visible en los gráficos de Red (solo Propia y Externa)
 ORDEN_RED_VISIBLE = ['Red Propia', 'Red Externa']
 CONFIG_PLOTLY_TOUCH = {
     'displayModeBar': False,
@@ -154,7 +155,7 @@ MAPEO_UPRES_CODIGO_DANE = {
     'NARIÑO': '52', 'DENAR': '52',
     'NORTE DE SANTANDER': '54', 'DENOR': '54',
     'QUINDIO': '63', 'QUINDÍO': '63', 'DEQUI': '63',
-    'RISARALda': '66', 'DERIS': '66',
+    'RISARALDA': '66', 'DERIS': '66',
     'SANTANDER': '68', 'DESAN': '68',
     'SUCRE': '70', 'DESUC': '70',
     'TOLIMA': '73', 'DETOL': '73',
@@ -279,8 +280,10 @@ def acortar_texto_abreviado(texto):
     return " ".join(words_clean)
 
 
+# ⭐ Normalizar valor de Red para visualización consistente.
 def normalizar_red(valor):
-    """Normaliza los valores de la columna Red para visualización consistente."""
+    """Normaliza los valores de la columna Red.
+    Retorna 'Red Propia', 'Red Externa' o 'Sin asignar' (para vacíos)."""
     if pd.isna(valor) or not valor or str(valor).strip() == '':
         return "Sin asignar"
     s = str(valor).strip().upper()
@@ -643,8 +646,8 @@ def generar_barras_100pct_comparativo(df_a, df_b, col_target, titulo_grafico, lb
     st.plotly_chart(aplicar_touch_safe(fig), use_container_width=True, config=CONFIG_PLOTLY_TOUCH)
 
 
-# ⭐ Gráfico de PQRS por Red (Individual) — con toggle para ver por UPRES
-def generar_grafico_red_individual(df_base, titulo_grafico="PQRS por Red", upres_top10=None):
+# ⭐ Gráfico de PQRS por Red (Individual) — SOLO Red Propia y Red Externa
+def generar_grafico_red_individual(df_base, titulo_grafico="PQRS por Red"):
     st.markdown(f"""
         <h3 style='display: flex; align-items: center; gap: 8px;'>
             <i class="fa-solid fa-network-wired" style="color: #1b5e20;"></i>
@@ -656,32 +659,15 @@ def generar_grafico_red_individual(df_base, titulo_grafico="PQRS por Red", upres
         st.info("No hay datos de Red disponibles.")
         return
 
-    # Toggle para alternar entre vista global y vista por UPRES
-    col_tit_red, col_btn_red = st.columns([3, 1])
-    with col_tit_red:
-        st.markdown("")
-    with col_btn_red:
-        ver_por_upres = st.toggle("Ver por UPRES", key="toggle_red_upres")
-
-    if ver_por_upres:
-        # Vista por UPRES: usar las mismas UPRES del gráfico superior
-        _generar_grafico_upres_por_red(df_base, upres_top10)
-    else:
-        # Vista global: barras de Red Propia y Red Externa (totales)
-        _generar_grafico_red_global(df_base)
-
-
-def _generar_grafico_red_global(df_base):
-    """Vista global: barras de Red Propia y Red Externa (totales)."""
     df_red = df_base.copy()
     df_red['Red_Normalizada'] = df_red['Red'].apply(normalizar_red)
-    # Excluir 'Sin asignar'
+    # ⭐ Excluir 'Sin asignar'
     df_red = df_red[df_red['Red_Normalizada'].isin(ORDEN_RED_VISIBLE)]
 
     df_red_count = df_red['Red_Normalizada'].value_counts().reset_index()
     df_red_count.columns = ['Red', 'Cantidad']
 
-    # Garantizar que ambas categorías existan (con 0 si no hay datos)
+    # ⭐ Garantizar que ambas categorías existan (con 0 si no hay datos)
     for cat in ORDEN_RED_VISIBLE:
         if cat not in df_red_count['Red'].values:
             df_red_count = pd.concat([df_red_count, pd.DataFrame({'Red': [cat], 'Cantidad': [0]})], ignore_index=True)
@@ -725,93 +711,6 @@ def _generar_grafico_red_global(df_base):
     st.plotly_chart(aplicar_touch_safe(fig_red), use_container_width=True, config=CONFIG_PLOTLY_TOUCH)
 
 
-def _generar_grafico_upres_por_red(df_base, upres_top10=None):
-    """Vista por UPRES: mostrar Red Propia y Red Externa para las UPRES especificadas."""
-    
-    # Filtrar solo registros con Red Propia o Red Externa
-    df_filtrado = df_base.copy()
-    df_filtrado['Red_Normalizada'] = df_filtrado['Red'].apply(normalizar_red)
-    df_filtrado = df_filtrado[df_filtrado['Red_Normalizada'].isin(ORDEN_RED_VISIBLE)]
-    df_filtrado = df_filtrado.dropna(subset=['UNIDAD DE ASIGNACIÓN'])
-    df_filtrado = df_filtrado[df_filtrado['UNIDAD DE ASIGNACIÓN'].astype(str).str.strip() != '']
-
-    if df_filtrado.empty:
-        st.info("No hay datos de Red Propia/Externa por UPRES en el periodo seleccionado.")
-        return
-
-    # ⭐ USAR las UPRES del gráfico superior si se proporcionan
-    if upres_top10 is None or len(upres_top10) == 0:
-        # Si no se proporcionan, calcular el top 10 de UPRES con datos de Red
-        upres_top10 = df_filtrado['UNIDAD DE ASIGNACIÓN'].value_counts().head(10).index.tolist()
-    
-    # Filtrar solo esas UPRES
-    df_top = df_filtrado[df_filtrado['UNIDAD DE ASIGNACIÓN'].isin(upres_top10)].copy()
-
-    if df_top.empty:
-        st.info("No hay datos de Red para las UPRES seleccionadas.")
-        return
-
-    # Convertir columnas a string nativo (no Arrow) antes de agrupar
-    df_top['UNIDAD_DE_ASIGNACION_STR'] = df_top['UNIDAD DE ASIGNACIÓN'].astype(str)
-    df_top['RED_NORM_STR'] = df_top['Red_Normalizada'].astype(str)
-
-    # Agrupar por UPRES y Red
-    df_agg = df_top.groupby(['UNIDAD_DE_ASIGNACION_STR', 'RED_NORM_STR'], observed=True).size().reset_index(name='Cantidad')
-    df_agg.columns = ['UNIDAD_DE_ASIGNACION_STR', 'RED_NORM_STR', 'Cantidad']
-
-    # Construir el DataFrame completo con todas las combinaciones UPRES x Red
-    full_combinations = pd.DataFrame(
-        [(upres, red) for upres in upres_top10 for red in ORDEN_RED_VISIBLE],
-        columns=['UNIDAD_DE_ASIGNACION_STR', 'RED_NORM_STR']
-    )
-
-    # Merge left para garantizar todas las combinaciones, fillna para los que no tienen datos
-    df_agg_full = full_combinations.merge(
-        df_agg,
-        on=['UNIDAD_DE_ASIGNACION_STR', 'RED_NORM_STR'],
-        how='left'
-    )
-    df_agg_full['Cantidad'] = df_agg_full['Cantidad'].fillna(0).astype(int)
-
-    # Agregar columna formateada para visualización
-    df_agg_full['UPRES_fmt'] = df_agg_full['UNIDAD_DE_ASIGNACION_STR'].apply(acortar_texto_abreviado)
-
-    # ⭐ MANTENER el orden de las UPRES del gráfico superior
-    upres_fmt_ordenadas = [acortar_texto_abreviado(u) for u in upres_top10]
-
-    color_map_upres_red = {
-        'Red Propia': COLOR_RED_PROPIA,
-        'Red Externa': COLOR_RED_EXTERNA
-    }
-
-    fig = px.bar(
-        df_agg_full,
-        x='UPRES_fmt',
-        y='Cantidad',
-        text='Cantidad',
-        color='RED_NORM_STR',
-        barmode='group',
-        color_discrete_map=color_map_upres_red,
-        labels={'Cantidad': 'PQRS Recepcionadas', 'UPRES_fmt': '', 'RED_NORM_STR': ''},
-        category_orders={'UPRES_fmt': upres_fmt_ordenadas, 'RED_NORM_STR': ORDEN_RED_VISIBLE}
-    )
-    fig.update_traces(
-        textposition='outside',
-        texttemplate='%{y:,.0f}',
-        hovertemplate="<b>%{x} - %{fullData.name}</b><br>Cantidad: %{y:,} PQRS<extra></extra>"
-    )
-    fig.update_layout(
-        font=dict(family="Poppins, sans-serif"),
-        xaxis_title="",
-        yaxis_title="",
-        height=420,
-        margin=dict(l=5, r=5, t=20, b=10),
-        legend=dict(orientation="h", y=1.08, x=0, title=None, font=dict(size=11)),
-        xaxis=dict(categoryorder='array', categoryarray=upres_fmt_ordenadas)
-    )
-    st.plotly_chart(aplicar_touch_safe(fig), use_container_width=True, config=CONFIG_PLOTLY_TOUCH)
-
-
 # ⭐ Gráfico de PQRS por Red (Comparativo) — SOLO Red Propia y Red Externa
 def generar_grafico_red_comparativo(df_a, df_b, titulo_grafico="Comparativo PQRS por Red", lbl_a="Periodo A", lbl_b="Periodo B"):
     st.markdown(f"""
@@ -826,12 +725,15 @@ def generar_grafico_red_comparativo(df_a, df_b, titulo_grafico="Comparativo PQRS
         return
 
     def procesar_red(df_in, lbl):
+        # ⭐ CORREGIDO: DataFrame vacío con columnas esperadas para evitar error de concat
         if df_in.empty or 'Red' not in df_in.columns:
             return pd.DataFrame(columns=['Red_Normalizada', 'Periodo', 'Cantidad'])
         df_temp = df_in.copy()
         df_temp['Red_Normalizada'] = df_temp['Red'].apply(normalizar_red)
+        # ⭐ Excluir 'Sin asignar'
         df_temp = df_temp[df_temp['Red_Normalizada'].isin(ORDEN_RED_VISIBLE)]
         df_temp['Periodo'] = lbl
+        # ⭐ CORREGIDO: groupby por AMBAS columnas para conservar 'Periodo'
         return df_temp.groupby(['Red_Normalizada', 'Periodo'], observed=True).size().reset_index(name='Cantidad')
 
     df_red_a = procesar_red(df_a, lbl_a)
@@ -842,7 +744,7 @@ def generar_grafico_red_comparativo(df_a, df_b, titulo_grafico="Comparativo PQRS
         st.info("No hay tickets con Red Propia o Red Externa en los periodos seleccionados.")
         return
 
-    # Garantizar estructura completa (todas las combinaciones categoría x periodo)
+    # ⭐ Garantizar estructura completa (todas las combinaciones categoría x periodo)
     full_index = pd.MultiIndex.from_product([ORDEN_RED_VISIBLE, [lbl_a, lbl_b]], names=['Red_Normalizada', 'Periodo'])
     df_red_comp = df_red_comp.set_index(['Red_Normalizada', 'Periodo']).reindex(full_index, fill_value=0).reset_index()
 
@@ -1171,16 +1073,9 @@ def render_tab_individual(df_base_global, col_mot_esp, min_f, max_f, df_users_me
     )
     st.plotly_chart(aplicar_touch_safe(fig_upres_simple), use_container_width=True, config=CONFIG_PLOTLY_TOUCH)
 
-    # ⭐ Calcular las UPRES del gráfico superior (top 10 por volumen total)
-    df_u1_raw_temp = df_base['UNIDAD DE ASIGNACIÓN'].dropna().value_counts().reset_index()
-    df_u1_raw_temp.columns = ['UPRES', 'Cantidad']
-    df_u1_temp = df_u1_raw_temp[(df_u1_raw_temp['Cantidad'] > 0) & (df_u1_raw_temp['UPRES'].astype(str).str.strip() != '')].copy()
-    df_u1_temp = df_u1_temp.sort_values(by='Cantidad', ascending=False).head(10)
-    upres_top10_list = df_u1_temp['UPRES'].tolist()
-
-    # ⭐ Gráfico de PQRS por Red (debajo de UPRES) — con toggle y UPRES del gráfico superior
+    # ⭐ Gráfico de PQRS por Red (debajo de UPRES)
     st.markdown("---")
-    generar_grafico_red_individual(df_base, "Distribución de PQRS por Red", upres_top10=upres_top10_list)
+    generar_grafico_red_individual(df_base, "Distribución de PQRS por Red")
 
     generar_grafico_upres_apilado(df_base, 'ESPECIALIDAD_CATEGORIA', "Distribución por UPRES - Categoría Salud (Top 5)")
     generar_grafico_upres_apilado(df_base, col_mot_esp, "Distribución por UPRES - Motivo Específico (Top 5)")
