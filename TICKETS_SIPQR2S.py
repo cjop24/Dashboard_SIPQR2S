@@ -34,7 +34,7 @@ engine = create_engine(f"postgresql://{DB_USER}:{pass_encoded}@{DB_HOST}:{DB_POR
 
 
 def obtener_conexion_psycopg2():
-    """⭐ CORREGIDO: Conexión con keepalives para evitar timeouts."""
+    """Conexión nativa psycopg2 con keepalives para evitar timeouts."""
     return psycopg2.connect(
         dbname=DB_NAME,
         user=DB_USER,
@@ -201,31 +201,29 @@ def cargar_tickets_y_complementos():
         print(f"❌ Error al leer el archivo de Excel: {e}")
         return
 
-       df_raw.columns = [str(col).strip() for col in df_raw.columns]
+    df_raw.columns = [str(col).strip() for col in df_raw.columns]
 
     # ⭐ CORRECCIÓN CRÍTICA: Forzar que "Unidad" nunca sea nulo (es parte de la PK)
     if "Unidad" in df_raw.columns:
         df_raw["Unidad"] = df_raw["Unidad"].fillna("").astype(str).str.strip()
         df_raw["Unidad"] = df_raw["Unidad"].replace({'nan': '', 'None': '', 'NaN': ''})
     else:
-        # Si por alguna razón el Excel no trae la columna, la creamos vacía
         df_raw["Unidad"] = ""
 
-    # ⭐ CAMBIO CLAVE: deduplicar por (Ticket, Unidad) en lugar de solo Ticket
+    # ⭐ Deduplicar por (Ticket, Unidad) en lugar de solo Ticket
     df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket", "Unidad"]).copy()
-
     df_raw = sanitizar_dataframe(df_raw)
 
     # Primero actualizar 'Red' en los que ya existen
     actualizar_red_en_existentes(df_raw)
 
-    # ⭐ CAMBIO CLAVE: Detección de existentes usando la PK compuesta
+    # ⭐ Detección de existentes usando la PK compuesta
     try:
         conn_check = obtener_conexion_psycopg2()
         cursor_check = conn_check.cursor()
         print("  🔍 Consultando combinaciones existentes en BD...")
         cursor_check.execute('''
-            SELECT "Consecutivo Ticket", "Unidad" 
+            SELECT "Consecutivo Ticket", "Unidad"
             FROM "TICKETS_SIPQR2S";
         ''')
         existentes = set((row[0], row[1]) for row in cursor_check.fetchall())
@@ -234,7 +232,7 @@ def cargar_tickets_y_complementos():
         print(f"  ✓ Consulta completada. Encontradas {len(existentes)} combinaciones existentes.")
 
         df_raw["_TICKET"] = df_raw["Consecutivo Ticket"].astype(str).str.strip()
-        df_raw["_UNIDAD"] = df_raw["Unidad"].fillna("").astype(str).str.strip() if "Unidad" in df_raw.columns else ""
+        df_raw["_UNIDAD"] = df_raw["Unidad"].fillna("").astype(str).str.strip()
         df_raw["_KEY"] = list(zip(df_raw["_TICKET"], df_raw["_UNIDAD"]))
 
         df_nuevos = df_raw[~df_raw["_KEY"].isin(existentes)].copy()
@@ -327,28 +325,31 @@ def cargar_tickets_y_complementos():
 
 
 def _insertar_nativo(nombre_tabla, df):
-    """⭐ CORREGIDO: Inserta en lotes con page_size para evitar timeouts."""
+    """Inserta registros en lotes pequeños para evitar timeouts de Neon."""
     if df.empty:
         print(f"  ⚠️ No hay registros para insertar en '{nombre_tabla}'.")
         return
-    
+
     conn = obtener_conexion_psycopg2()
     cursor = conn.cursor()
-    
+
     try:
-        # Desactivar timeout para esta sesión
         cursor.execute("SET statement_timeout = 0;")
-        
+
         columnas_format = ', '.join([f'"{col}"' for col in df.columns])
         tuples = [tuple(x) for x in df.fillna("").to_numpy()]
         query = f'INSERT INTO "{nombre_tabla}" ({columnas_format}) VALUES %s'
-        
-        # ⭐ CAMBIO CLAVE: Insertar en lotes de 5000 registros
-        print(f"  📦 Insertando {len(tuples):,} registros en lotes de 5000...")
-        execute_values(cursor, query, tuples, page_size=5000)
+
+        total = len(tuples)
+        page_size = 1000
+
+        print(f"  📦 Iniciando inserción de {total:,} registros en lotes de {page_size}...")
+        print("  ⏳ Esto puede tomar 1-3 minutos. Por favor, NO cierres la ventana...")
+
+        execute_values(cursor, query, tuples, page_size=page_size)
         conn.commit()
-        
-        print(f"  ✓ {len(tuples):,} registros insertados exitosamente en '{nombre_tabla}'")
+
+        print(f"  ✓ {total:,} registros insertados exitosamente en '{nombre_tabla}'")
     except Exception as e:
         conn.rollback()
         print(f"  ❌ Error al insertar en '{nombre_tabla}': {e}")
