@@ -1,6 +1,0 @@
-comando en PowerShell para creación de claves cifradas
-python -c "import streamlit_authenticator as stauth; print('carlos_ochoa:', stauth.Hasher(['At3usSipqr2s0']).generate()[0])"
-
-Dependencia a instalar:
-pip install streamlit-authenticator==0.2.3
-
