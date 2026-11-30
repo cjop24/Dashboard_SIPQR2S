@@ -28,7 +28,6 @@ Add-Content .gitignore "`n.env`n*.xlsx`n~`$*`nSupabase_Dashboard_SIPQR2S.txt`nco
 git add .gitignore
 
 .env
-config.yaml
 *.xlsx
 ~$*
 *.txt
