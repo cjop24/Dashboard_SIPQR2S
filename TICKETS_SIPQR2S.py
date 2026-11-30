@@ -34,18 +34,13 @@ engine = create_engine(f"postgresql://{DB_USER}:{pass_encoded}@{DB_HOST}:{DB_POR
 
 
 def obtener_conexion_psycopg2():
-    """Conexión nativa psycopg2 con keepalives para evitar timeouts."""
     return psycopg2.connect(
         dbname=DB_NAME,
         user=DB_USER,
         password=DB_PASS,
         host=DB_HOST,
         port=DB_PORT,
-        client_encoding='UTF8',
-        keepalives=1,
-        keepalives_idle=30,
-        keepalives_interval=10,
-        keepalives_count=5
+        client_encoding='UTF8'
     )
 
 
@@ -55,7 +50,7 @@ def seleccionar_archivo_excel():
     root.attributes('-topmost', True)
     archivo_seleccionado = filedialog.askopenfilename(
         title="Selecciona el archivo Excel de Tickets SIPQRS",
-        filetypes=[("Archivos de Excel", ".xlsx .xls"), ("Todos los archivos", "*.*")]
+        filetypes=[("Archivos de Excel", "*.xlsx *.xls"), ("Todos los archivos", "*.*")]
     )
     return archivo_seleccionado
 
@@ -63,8 +58,12 @@ def seleccionar_archivo_excel():
 def sanitizar_dataframe(df):
     df_clean = df.copy()
     reemplazos = {
-        '№': 'No.', '\u2116': 'No.',
-        '–': '-', '—': '-', '‐': '-', '‑': '-'
+        '№': 'No.',
+        '\u2116': 'No.',
+        '–': '-',
+        '—': '-',
+        '‐': '-',
+        '‑': '-'
     }
     for col in df_clean.columns:
         series_str = df_clean[col].fillna('').astype(str)
@@ -73,9 +72,14 @@ def sanitizar_dataframe(df):
         df_clean[col] = series_str.str.strip().replace({'nan': '', 'None': '', 'NaN': ''})
 
     columnas_a_vaciar = [
-        "Nombres", "Apellidos", "Número de Identificación",
-        "Correo Electrónico", "Teléfono Celular", "Teléfono Fijo",
-        "Dirección Notificación", "Dirección Hechos"
+        "Nombres",
+        "Apellidos",
+        "Número de Identificación",
+        "Correo Electrónico",
+        "Teléfono Celular",
+        "Teléfono Fijo",
+        "Dirección Notificación",
+        "Dirección Hechos"
     ]
     for col in columnas_a_vaciar:
         if col in df_clean.columns:
@@ -112,60 +116,49 @@ def aplicar_formulas_excel_estrictas(cadena):
     macro = partes[1].upper() if len(partes) > 1 and partes[1] != "" else codigo.upper()
     general = partes[2] if len(partes) > 2 and partes[2] != "" else macro
     especifico = partes[3] if len(partes) > 3 and partes[3] != "" else general
-
     if len(partes) > 4 and partes[4] != "":
         val_tipo = partes[4]
         tipo = especifico if val_tipo.upper() in ["NA", "N/A", "NONE", "NAN"] else val_tipo
     else:
         tipo = especifico
-
     if len(partes) > 5 and partes[5] != "":
         val_subtipo = partes[5].rstrip(")").strip()
         subtipo = tipo if val_subtipo.upper() in ["NA", "N/A", "NONE", "NAN"] else val_subtipo
     else:
         subtipo = tipo
-
     return [codigo, macro, general, especifico, tipo, subtipo]
 
 
 def actualizar_red_en_existentes(df_raw):
-    """Actualiza la columna 'Red' en los tickets que YA existen en la BD."""
+    """⭐ NUEVO: Actualiza la columna 'Red' en los tickets que YA existen en la BD."""
     if "Red" not in df_raw.columns or "Consecutivo Ticket" not in df_raw.columns:
         return 0
-
     df_aux = df_raw.copy()
     df_aux["Consecutivo Ticket"] = df_aux["Consecutivo Ticket"].astype(str).str.strip()
-    if "Unidad" in df_aux.columns:
-        df_aux["Unidad"] = df_aux["Unidad"].fillna("").astype(str).str.strip()
-    else:
-        df_aux["Unidad"] = ""
     df_aux["Red"] = df_aux["Red"].apply(normalizar_red)
-    df_aux = df_aux[df_aux["Red"] != ""].drop_duplicates(subset=["Consecutivo Ticket", "Unidad"])
-
+    df_aux = df_aux[df_aux["Red"] != ""].drop_duplicates(subset=["Consecutivo Ticket"])
     if df_aux.empty:
         return 0
 
     conn = obtener_conexion_psycopg2()
     cursor = conn.cursor()
     try:
-        valores = [tuple(x) for x in df_aux[["Consecutivo Ticket", "Unidad", "Red"]].to_numpy()]
+        valores = [tuple(x) for x in df_aux[["Consecutivo Ticket", "Red"]].to_numpy()]
         update_sql = '''
             UPDATE "TICKETS_SIPQR2S" AS t
             SET "Red" = v."Red"
-            FROM (VALUES %s) AS v("Consecutivo Ticket", "Unidad", "Red")
+            FROM (VALUES %s) AS v("Consecutivo Ticket", "Red")
             WHERE t."Consecutivo Ticket" = v."Consecutivo Ticket"
-              AND t."Unidad" = v."Unidad"
               AND (t."Red" IS NULL OR t."Red" = '' OR t."Red" <> v."Red");
         '''
         execute_values(cursor, update_sql, valores, page_size=5000)
         n = cursor.rowcount
-
+        # Propagar a complementos
         cursor.execute('''
             UPDATE "COMPLEMENTOS_TICKETS_SIPQR2S" AS c
             SET "Red" = t."Red"
             FROM "TICKETS_SIPQR2S" AS t
             WHERE c."Consecutivo Ticket" = t."Consecutivo Ticket"
-              AND c."UNIDAD DE ASIGNACIÓN" = t."Unidad"
               AND t."Red" IS NOT NULL AND t."Red" <> ''
               AND (c."Red" IS NULL OR c."Red" = '' OR c."Red" <> t."Red");
         ''')
@@ -202,52 +195,30 @@ def cargar_tickets_y_complementos():
         return
 
     df_raw.columns = [str(col).strip() for col in df_raw.columns]
-
-    # ⭐ CORRECCIÓN CRÍTICA: Forzar que "Unidad" nunca sea nulo (es parte de la PK)
-    if "Unidad" in df_raw.columns:
-        df_raw["Unidad"] = df_raw["Unidad"].fillna("").astype(str).str.strip()
-        df_raw["Unidad"] = df_raw["Unidad"].replace({'nan': '', 'None': '', 'NaN': ''})
-    else:
-        df_raw["Unidad"] = ""
-
-    # ⭐ Deduplicar por (Ticket, Unidad) en lugar de solo Ticket
-    df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket", "Unidad"]).copy()
+    df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket"]).copy()
     df_raw = sanitizar_dataframe(df_raw)
 
-    # Primero actualizar 'Red' en los que ya existen
+    # ⭐ NUEVO: Primero actualizar 'Red' en los que ya existen (independiente del INSERT)
     actualizar_red_en_existentes(df_raw)
 
-    # ⭐ Detección de existentes usando la PK compuesta
     try:
         conn_check = obtener_conexion_psycopg2()
         cursor_check = conn_check.cursor()
-        print("  🔍 Consultando combinaciones existentes en BD...")
-        cursor_check.execute('''
-            SELECT "Consecutivo Ticket", "Unidad"
-            FROM "TICKETS_SIPQR2S";
-        ''')
-        existentes = set((row[0], row[1]) for row in cursor_check.fetchall())
+        cursor_check.execute('SELECT "Consecutivo Ticket" FROM "TICKETS_SIPQR2S";')
+        existentes = set(row[0] for row in cursor_check.fetchall())
         cursor_check.close()
         conn_check.close()
-        print(f"  ✓ Consulta completada. Encontradas {len(existentes)} combinaciones existentes.")
-
-        df_raw["_TICKET"] = df_raw["Consecutivo Ticket"].astype(str).str.strip()
-        df_raw["_UNIDAD"] = df_raw["Unidad"].fillna("").astype(str).str.strip()
-        df_raw["_KEY"] = list(zip(df_raw["_TICKET"], df_raw["_UNIDAD"]))
-
-        df_nuevos = df_raw[~df_raw["_KEY"].isin(existentes)].copy()
-        df_nuevos = df_nuevos.drop(columns=["_TICKET", "_UNIDAD", "_KEY"])
-
-        print(f"  ℹ️ Combinaciones (Ticket+Unidad) ya existentes en BD: {len(existentes)}")
-        print(f"  🆕 Nuevas combinaciones listas para ingresar: {len(df_nuevos)}")
-
+        df_nuevos = df_raw[~df_raw["Consecutivo Ticket"].isin(existentes)].copy()
+        print(f"  ℹ️ Registros ya existentes en BD: {len(existentes)}")
+        print(f"  🆕 Nuevos registros listos para ingresar: {len(df_nuevos)}")
         if df_nuevos.empty:
             print("✅ La base de datos ya está al día. No hay nuevos registros por insertar.")
             return
     except Exception as e:
-        print(f"⚠️ No se pudo consultar preexistencia: {e}")
+        print(f"⚠️ No se pudo consultar preexistencia, se procederá con todos los registros: {e}")
         df_nuevos = df_raw.copy()
 
+    # ⭐ MODIFICADO: Se agregó "Red" a la lista de columnas
     cols_tickets_exactas = [
         "Consecutivo Ticket", "Ticket", "Nombres", "Apellidos", "Tipo de Documento",
         "Número de Identificación", "Correo Electrónico", "Pais Notificación",
@@ -259,7 +230,10 @@ def cargar_tickets_y_complementos():
         "Sigla Fisica", "Sigla Comprometida", "Unidad", "Lugar Asignación",
         "Lugar", "Estado", "Descripción Hechos", "Red"
     ]
+
     df_tickets = df_nuevos[[c for c in cols_tickets_exactas if c in df_nuevos.columns]].copy()
+
+    # Si la columna "Red" no existe en el Excel, crearla vacía para evitar errores
     if "Red" not in df_tickets.columns:
         df_tickets["Red"] = ""
 
@@ -307,6 +281,7 @@ def cargar_tickets_y_complementos():
         how="left"
     )
 
+    # ⭐ NUEVO: Agregar columna "Red" al DataFrame de complementos
     if "Red" in df_nuevos.columns:
         df_comp["Red"] = df_nuevos["Red"].apply(normalizar_red)
     else:
@@ -318,45 +293,24 @@ def cargar_tickets_y_complementos():
         "RASES", "FECHA CREACIÓN", "UNIDAD DE ASIGNACIÓN", "CATEGORÍA_SALUD", "Red"
     ]
     df_comp_final = sanitizar_dataframe(df_comp[cols_comp_exactas])
-
     print("  📥 Insertando registros en 'COMPLEMENTOS_TICKETS_SIPQR2S'...")
     _insertar_nativo("COMPLEMENTOS_TICKETS_SIPQR2S", df_comp_final)
-    print("✅ ¡Inyección completada exitosamente con soporte multi-unidad!")
+
+    print("✅ ¡Inyección completada exitosamente con 100% de coherencia!")
 
 
 def _insertar_nativo(nombre_tabla, df):
-    """Inserta registros en lotes pequeños para evitar timeouts de Neon."""
     if df.empty:
-        print(f"  ⚠️ No hay registros para insertar en '{nombre_tabla}'.")
         return
-
     conn = obtener_conexion_psycopg2()
     cursor = conn.cursor()
-
-    try:
-        cursor.execute("SET statement_timeout = 0;")
-
-        columnas_format = ', '.join([f'"{col}"' for col in df.columns])
-        tuples = [tuple(x) for x in df.fillna("").to_numpy()]
-        query = f'INSERT INTO "{nombre_tabla}" ({columnas_format}) VALUES %s'
-
-        total = len(tuples)
-        page_size = 1000
-
-        print(f"  📦 Iniciando inserción de {total:,} registros en lotes de {page_size}...")
-        print("  ⏳ Esto puede tomar 1-3 minutos. Por favor, NO cierres la ventana...")
-
-        execute_values(cursor, query, tuples, page_size=page_size)
-        conn.commit()
-
-        print(f"  ✓ {total:,} registros insertados exitosamente en '{nombre_tabla}'")
-    except Exception as e:
-        conn.rollback()
-        print(f"  ❌ Error al insertar en '{nombre_tabla}': {e}")
-        raise
-    finally:
-        cursor.close()
-        conn.close()
+    columnas_format = ', '.join([f'"{col}"' for col in df.columns])
+    tuples = [tuple(x) for x in df.fillna("").to_numpy()]
+    query = f'INSERT INTO "{nombre_tabla}" ({columnas_format}) VALUES %s'
+    execute_values(cursor, query, tuples)
+    conn.commit()
+    cursor.close()
+    conn.close()
 
 
 if __name__ == "__main__":

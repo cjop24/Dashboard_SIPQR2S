@@ -8,11 +8,12 @@ from dotenv import load_dotenv
 
 # Cargar variables de entorno
 load_dotenv()
+
 DB_USER = os.getenv("DB_USER")
 DB_PASS = os.getenv("DB_PASS")
 DB_HOST = os.getenv("DB_HOST")
-DB_PORT = os.getenv("DB_PORT", "6543")
-DB_NAME = os.getenv("DB_NAME", "neondb")
+DB_PORT = os.getenv("DB_PORT", "6543")  # ⭐ CAMBIADO de "5432" a "6543"
+DB_NAME = os.getenv("DB_NAME", "neondb")  # ⭐ CAMBIADO de "postgres" a "neondb"
 
 
 def obtener_conexion_psycopg2():
@@ -51,19 +52,16 @@ def aplicar_formulas_excel_estrictas(cadena):
     macro = partes[1].upper() if len(partes) > 1 and partes[1] != "" else codigo.upper()
     general = partes[2] if len(partes) > 2 and partes[2] != "" else macro
     especifico = partes[3] if len(partes) > 3 and partes[3] != "" else general
-
     if len(partes) > 4 and partes[4] != "":
         val_tipo = partes[4]
         tipo = especifico if val_tipo.upper() in ["NA", "N/A", "NONE", "NAN"] else val_tipo
     else:
         tipo = especifico
-
     if len(partes) > 5 and partes[5] != "":
         val_subtipo = partes[5].rstrip(")").strip()
         subtipo = tipo if val_subtipo.upper() in ["NA", "N/A", "NONE", "NAN"] else val_subtipo
     else:
         subtipo = tipo
-
     return [codigo, macro, general, especifico, tipo, subtipo]
 
 
@@ -71,19 +69,24 @@ def ejecutar_recalculo_completo():
     print("🚀 Iniciando recálculo completo de COMPLEMENTOS_TICKETS_SIPQR2S...")
     conn = obtener_conexion_psycopg2()
     cursor = conn.cursor()
+
+    # Desactivar timeout a nivel de sesión antes de leer
     cursor.execute("SET statement_timeout = 0;")
 
+    # ⭐ MODIFICADO: Se agregó "Red" a la consulta
     sql_tickets = """
         SELECT 
             "Consecutivo Ticket", 
             "Clasificación Completa", 
             "Fecha de Creación", 
-            "Lugar",
+            "Lugar", 
             "Unidad",
             "Red"
         FROM "TICKETS_SIPQR2S";
     """
+
     print("  📥 Leyendo registros desde TICKETS_SIPQR2S...")
+    # Lectura directa a DataFrames
     df_tickets = pd.read_sql_query(sql_tickets, conn)
     df_upres = pd.read_sql_query('SELECT * FROM "UPRES_RASES";', conn)
     df_cat = pd.read_sql_query('SELECT * FROM "CATEGORÍAS_SALUD";', conn)
@@ -117,21 +120,16 @@ def ejecutar_recalculo_completo():
         errors="coerce"
     ).dt.strftime("%Y-%m-%d")
 
-    # ⭐ CAMBIO CLAVE: UNIDAD DE ASIGNACIÓN viene DIRECTAMENTE de TICKETS.Unidad
-    # (no del cruce con UPRES_RASES por Lugar, que podía generar valores distintos)
-    df_comp["UNIDAD DE ASIGNACIÓN"] = df_tickets["Unidad"].fillna("").astype(str).str.strip()
-
-    # ⭐ CAMBIO CLAVE: Para obtener RASES, cruzar con UPRES_RASES por UNIDAD (no por LUGAR)
-    # Esto garantiza que la FK (Ticket, UNIDAD DE ASIGNACIÓN) → (Ticket, Unidad) siempre se cumpla
-    df_upres["UNIDAD_KEY"] = df_upres["UNIDAD"].apply(normalizar_texto_cruce)
-    df_comp["UNIDAD_KEY"] = df_comp["UNIDAD DE ASIGNACIÓN"].apply(normalizar_texto_cruce)
+    # 2. Cruce con UPRES_RASES
+    df_comp["LUGAR_KEY"] = df_tickets["Lugar"].apply(normalizar_texto_cruce)
+    df_upres["LUGAR_KEY"] = df_upres["LUGAR"].apply(normalizar_texto_cruce)
     df_comp = pd.merge(
         df_comp,
-        df_upres[["UNIDAD_KEY", "RASES"]].drop_duplicates(subset=["UNIDAD_KEY"]),
-        on="UNIDAD_KEY",
+        df_upres[["LUGAR_KEY", "RASES", "UNIDAD"]].drop_duplicates(subset=["LUGAR_KEY"]),
+        on="LUGAR_KEY",
         how="left"
     )
-    df_comp = df_comp.drop(columns=["UNIDAD_KEY"])
+    df_comp["UNIDAD DE ASIGNACIÓN"] = df_comp["UNIDAD"]
 
     # 3. Cruce con CATEGORÍAS_SALUD
     df_cat["KEY_MAESTRA"] = df_cat["SUBMOTIVO DE TIPO ESPECÍFICO"].apply(normalizar_texto_cruce)
@@ -145,21 +143,21 @@ def ejecutar_recalculo_completo():
         how="left"
     )
 
-    # 4. Agregar columna Red desde los tickets
+    # ⭐ NUEVO: Agregar columna Red desde los tickets
     if "Red" in df_tickets.columns:
         df_comp["Red"] = df_tickets["Red"].fillna("").astype(str).str.strip()
     else:
         df_comp["Red"] = ""
 
-    # 5. Filtrar y ordenar las columnas de destino
+    # 4. Filtrar y ordenar las columnas de destino
     cols_comp_exactas = [
         "Consecutivo Ticket", "CODIGO CLASIFICACIÓN", "MACROMOTIVO", "MOTIVO GENERAL",
         "MOTIVO ESPECÍFICO", "TIPO DE MOTIVO ESPECÍFICO", "SUBTIPO DE MOTIVO ESPECÍFICO",
-        "RASES", "FECHA CREACIÓN", "UNIDAD DE ASIGNACIÓN", "CATEGORÍA_SALUD", "Red"
+        "RASES", "FECHA CREACIÓN", "UNIDAD DE ASIGNACIÓN", "CATEGORÍA_SALUD", "Red"  # ⭐ NUEVO
     ]
     df_comp_final = df_comp[cols_comp_exactas].fillna("")
 
-    # 6. Vaciar e Inserción masiva con Psycopg2
+    # 5. Vaciar e Inserción masiva con Psycopg2
     print("  🔄 Vaciando la tabla COMPLEMENTOS_TICKETS_SIPQR2S...")
     cursor.execute('TRUNCATE TABLE "COMPLEMENTOS_TICKETS_SIPQR2S";')
     print(f"  📥 Insertando {len(df_comp_final)} registros en COMPLEMENTOS_TICKETS_SIPQR2S...")
@@ -169,9 +167,12 @@ def ejecutar_recalculo_completo():
     execute_values(cursor, query, tuples, page_size=10000)
     conn.commit()
 
+    # 6. ⭐ CORREGIDO: La vista es NORMAL, no materializada. No necesita REFRESH.
+    # Las vistas normales se actualizan automáticamente al cambiar los datos de las tablas base.
     print("  ℹ️ La vista V_SIPQR2S_CONSOLIDADO es una vista normal (no materializada).")
     print("     Se actualiza automáticamente al modificar las tablas base.")
     print("✅ ¡Proceso completado exitosamente!")
+
     cursor.close()
     conn.close()
 
