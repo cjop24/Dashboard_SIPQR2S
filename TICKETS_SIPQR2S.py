@@ -34,13 +34,18 @@ engine = create_engine(f"postgresql://{DB_USER}:{pass_encoded}@{DB_HOST}:{DB_POR
 
 
 def obtener_conexion_psycopg2():
+    """⭐ CORREGIDO: Conexión con keepalives para evitar timeouts."""
     return psycopg2.connect(
         dbname=DB_NAME,
         user=DB_USER,
         password=DB_PASS,
         host=DB_HOST,
         port=DB_PORT,
-        client_encoding='UTF8'
+        client_encoding='UTF8',
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5
     )
 
 
@@ -124,13 +129,12 @@ def aplicar_formulas_excel_estrictas(cadena):
 
 
 def actualizar_red_en_existentes(df_raw):
-    """⭐ MODIFICADO: Actualiza 'Red' considerando la PK compuesta (Ticket + Unidad)."""
+    """Actualiza la columna 'Red' en los tickets que YA existen en la BD."""
     if "Red" not in df_raw.columns or "Consecutivo Ticket" not in df_raw.columns:
         return 0
 
     df_aux = df_raw.copy()
     df_aux["Consecutivo Ticket"] = df_aux["Consecutivo Ticket"].astype(str).str.strip()
-    # ⭐ Incluir Unidad en la deduplicación
     if "Unidad" in df_aux.columns:
         df_aux["Unidad"] = df_aux["Unidad"].fillna("").astype(str).str.strip()
     else:
@@ -156,7 +160,6 @@ def actualizar_red_en_existentes(df_raw):
         execute_values(cursor, update_sql, valores, page_size=5000)
         n = cursor.rowcount
 
-        # Propagar a complementos (usando PK compuesta)
         cursor.execute('''
             UPDATE "COMPLEMENTOS_TICKETS_SIPQR2S" AS c
             SET "Red" = t."Red"
@@ -201,7 +204,6 @@ def cargar_tickets_y_complementos():
     df_raw.columns = [str(col).strip() for col in df_raw.columns]
 
     # ⭐ CAMBIO CLAVE: deduplicar por (Ticket, Unidad) en lugar de solo Ticket
-    # Esto permite que un mismo ticket tenga múltiples unidades asignadas
     if "Unidad" in df_raw.columns:
         df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket", "Unidad"]).copy()
     else:
@@ -209,20 +211,22 @@ def cargar_tickets_y_complementos():
 
     df_raw = sanitizar_dataframe(df_raw)
 
-    # Primero actualizar 'Red' en los que ya existen (independiente del INSERT)
+    # Primero actualizar 'Red' en los que ya existen
     actualizar_red_en_existentes(df_raw)
 
     # ⭐ CAMBIO CLAVE: Detección de existentes usando la PK compuesta
     try:
         conn_check = obtener_conexion_psycopg2()
         cursor_check = conn_check.cursor()
+        print("  🔍 Consultando combinaciones existentes en BD...")
         cursor_check.execute('''
-            SELECT "Consecutivo Ticket", "Unidad"
+            SELECT "Consecutivo Ticket", "Unidad" 
             FROM "TICKETS_SIPQR2S";
         ''')
         existentes = set((row[0], row[1]) for row in cursor_check.fetchall())
         cursor_check.close()
         conn_check.close()
+        print(f"  ✓ Consulta completada. Encontradas {len(existentes)} combinaciones existentes.")
 
         df_raw["_TICKET"] = df_raw["Consecutivo Ticket"].astype(str).str.strip()
         df_raw["_UNIDAD"] = df_raw["Unidad"].fillna("").astype(str).str.strip() if "Unidad" in df_raw.columns else ""
@@ -238,7 +242,7 @@ def cargar_tickets_y_complementos():
             print("✅ La base de datos ya está al día. No hay nuevos registros por insertar.")
             return
     except Exception as e:
-        print(f"⚠️ No se pudo consultar preexistencia, se procederá con todos los registros: {e}")
+        print(f"⚠️ No se pudo consultar preexistencia: {e}")
         df_nuevos = df_raw.copy()
 
     cols_tickets_exactas = [
@@ -276,21 +280,16 @@ def cargar_tickets_y_complementos():
         errors="coerce"
     ).dt.strftime("%Y-%m-%d")
 
-    # ⭐ CAMBIO CLAVE: UNIDAD DE ASIGNACIÓN viene DIRECTAMENTE del Excel (columna Unidad)
-    # NO del cruce con UPRES_RASES por Lugar, para garantizar consistencia con la FK
-    df_comp["UNIDAD DE ASIGNACIÓN"] = df_nuevos["Unidad"].fillna("").astype(str).str.strip()
-
-    # ⭐ CAMBIO CLAVE: Cruzar con UPRES_RASES por UNIDAD (no por LUGAR) para obtener RASES
     df_upres = pd.read_sql('SELECT * FROM "UPRES_RASES"', con=engine)
-    df_upres["UNIDAD_KEY"] = df_upres["UNIDAD"].apply(normalizar_texto_cruce)
-    df_comp["UNIDAD_KEY"] = df_comp["UNIDAD DE ASIGNACIÓN"].apply(normalizar_texto_cruce)
+    df_comp["LUGAR_KEY"] = df_nuevos["Lugar"].apply(normalizar_texto_cruce)
+    df_upres["LUGAR_KEY"] = df_upres["LUGAR"].apply(normalizar_texto_cruce)
     df_comp = pd.merge(
         df_comp,
-        df_upres[["UNIDAD_KEY", "RASES"]].drop_duplicates(subset=["UNIDAD_KEY"]),
-        on="UNIDAD_KEY",
+        df_upres[["LUGAR_KEY", "RASES", "UNIDAD"]].drop_duplicates(subset=["LUGAR_KEY"]),
+        on="LUGAR_KEY",
         how="left"
     )
-    df_comp = df_comp.drop(columns=["UNIDAD_KEY"])
+    df_comp["UNIDAD DE ASIGNACIÓN"] = df_comp["UNIDAD"]
 
     print("  🧠 Cruzando SUBTIPO DE MOTIVO ESPECÍFICO con CATEGORÍAS_SALUD...")
     df_cat = pd.read_sql('SELECT * FROM "CATEGORÍAS_SALUD"', con=engine)
@@ -323,17 +322,35 @@ def cargar_tickets_y_complementos():
 
 
 def _insertar_nativo(nombre_tabla, df):
+    """⭐ CORREGIDO: Inserta en lotes con page_size para evitar timeouts."""
     if df.empty:
+        print(f"  ⚠️ No hay registros para insertar en '{nombre_tabla}'.")
         return
+    
     conn = obtener_conexion_psycopg2()
     cursor = conn.cursor()
-    columnas_format = ', '.join([f'"{col}"' for col in df.columns])
-    tuples = [tuple(x) for x in df.fillna("").to_numpy()]
-    query = f'INSERT INTO "{nombre_tabla}" ({columnas_format}) VALUES %s'
-    execute_values(cursor, query, tuples)
-    conn.commit()
-    cursor.close()
-    conn.close()
+    
+    try:
+        # Desactivar timeout para esta sesión
+        cursor.execute("SET statement_timeout = 0;")
+        
+        columnas_format = ', '.join([f'"{col}"' for col in df.columns])
+        tuples = [tuple(x) for x in df.fillna("").to_numpy()]
+        query = f'INSERT INTO "{nombre_tabla}" ({columnas_format}) VALUES %s'
+        
+        # ⭐ CAMBIO CLAVE: Insertar en lotes de 5000 registros
+        print(f"  📦 Insertando {len(tuples):,} registros en lotes de 5000...")
+        execute_values(cursor, query, tuples, page_size=5000)
+        conn.commit()
+        
+        print(f"  ✓ {len(tuples):,} registros insertados exitosamente en '{nombre_tabla}'")
+    except Exception as e:
+        conn.rollback()
+        print(f"  ❌ Error al insertar en '{nombre_tabla}': {e}")
+        raise
+    finally:
+        cursor.close()
+        conn.close()
 
 
 if __name__ == "__main__":
