@@ -19,3 +19,10 @@ __pycache__/
 
 # Base de datos local (si aplica)
 *.sqlite3
+
+config.yaml
+
+Add-Content .gitignore "`n.env`n*.xlsx`n~`$*"
+
+Add-Content .gitignore "`n.env`n*.xlsx`n~`$*`nSupabase_Dashboard_SIPQR2S.txt`ncomando*.txt"
+git add .gitignore
