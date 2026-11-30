@@ -201,13 +201,18 @@ def cargar_tickets_y_complementos():
         print(f"❌ Error al leer el archivo de Excel: {e}")
         return
 
-    df_raw.columns = [str(col).strip() for col in df_raw.columns]
+       df_raw.columns = [str(col).strip() for col in df_raw.columns]
+
+    # ⭐ CORRECCIÓN CRÍTICA: Forzar que "Unidad" nunca sea nulo (es parte de la PK)
+    if "Unidad" in df_raw.columns:
+        df_raw["Unidad"] = df_raw["Unidad"].fillna("").astype(str).str.strip()
+        df_raw["Unidad"] = df_raw["Unidad"].replace({'nan': '', 'None': '', 'NaN': ''})
+    else:
+        # Si por alguna razón el Excel no trae la columna, la creamos vacía
+        df_raw["Unidad"] = ""
 
     # ⭐ CAMBIO CLAVE: deduplicar por (Ticket, Unidad) en lugar de solo Ticket
-    if "Unidad" in df_raw.columns:
-        df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket", "Unidad"]).copy()
-    else:
-        df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket"]).copy()
+    df_raw = df_raw.drop_duplicates(subset=["Consecutivo Ticket", "Unidad"]).copy()
 
     df_raw = sanitizar_dataframe(df_raw)
 
