@@ -1,0 +1,21 @@
+# Entornos virtuales de Python
+venv/
+env/
+.venv/
+
+# Variables de entorno y credenciales
+.env
+secrets.json
+config.py
+*.pem
+
+# Caché y archivos compilados de Python
+__pycache__/
+*.py[cod]
+
+# Configuración del IDE / Editor
+.vscode/
+.idea/
+
+# Base de datos local (si aplica)
+*.sqlite3

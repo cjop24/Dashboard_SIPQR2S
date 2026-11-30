@@ -57,7 +57,6 @@ credentials:
       name: "HOCEN"
       password: "$2b$12$s8XXSL.clhjG9RDEkySqKOGxRJr1Vp3qsgCXyb4N14tfFMAS/Vr36" # Hash bcrypt para 'A193RFmPJx16'
 
-
 cookie:
   expiry_days: 120
   key: "dignidad_del_vencido"
